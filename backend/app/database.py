@@ -14,7 +14,7 @@ client: AsyncIOMotorClient | None = None
 def get_client() -> AsyncIOMotorClient:
     global client
     if client is None:
-        client = AsyncIOMotorClient(settings.mongo_uri)
+        client = AsyncIOMotorClient(settings.mongo_uri, serverSelectionTimeoutMS=5000)
     return client
 
 

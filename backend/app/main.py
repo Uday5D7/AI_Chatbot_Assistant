@@ -3,6 +3,7 @@ Application entrypoint. Wires up middleware, routers, and lifecycle
 hooks (DB connection + index creation on startup).
 """
 from contextlib import asynccontextmanager
+import logging
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,9 +21,15 @@ settings = get_settings()
 limiter = Limiter(key_func=get_remote_address, default_limits=[f"{settings.rate_limit_per_minute}/minute"])
 
 
+logger = logging.getLogger(__name__)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await ensure_indexes()
+    try:
+        await ensure_indexes()
+    except Exception as exc:
+        logger.warning("Skipping ensure_indexes on startup (DB unavailable): %s", exc)
     warmup_gemini_client()
     yield
     await close_db_connection()
