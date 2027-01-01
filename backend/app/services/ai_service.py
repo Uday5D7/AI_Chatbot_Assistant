@@ -6,42 +6,52 @@ provider's SDK directly. It calls `stream_chat_completion(...)` here,
 and this module decides which provider to hit based on the requested
 model name, then yields text chunks as they arrive (for SSE streaming).
 
-Currently wired for real: OpenAI-compatible chat completion streaming.
-Anthropic/Gemini/Ollama/HuggingFace are stubbed with clear TODOs so you
-can drop in the same pattern per-provider without restructuring anything.
+Currently wired for real: Google Gemini API via the `google-genai`
+Interactions API. Anthropic/Ollama/HuggingFace are stubbed with clear TODOs
+so you can drop in the same pattern per-provider without restructuring
+anything.
 """
 from typing import AsyncGenerator, Optional
 
-from openai import AsyncOpenAI
+from google import genai
 
 from app.config import get_settings
 
 settings = get_settings()
 
-_openai_client: Optional[AsyncOpenAI] = None
+_gemini_client: Optional[genai.Client] = None
 
 
-def _get_openai_client() -> AsyncOpenAI:
-    global _openai_client
-    if _openai_client is None:
-        if not settings.openai_api_key:
+def _get_gemini_client() -> genai.Client:
+    global _gemini_client
+    if _gemini_client is None:
+        if not settings.gemini_api_key:
             raise RuntimeError(
-                "OPENAI_API_KEY is not set. Add it to backend/.env to enable this model."
+                "GEMINI_API_KEY is not set. Add it to backend/.env to enable this model."
             )
-        _openai_client = AsyncOpenAI(api_key=settings.openai_api_key)
-    return _openai_client
+        _gemini_client = genai.Client(api_key=settings.gemini_api_key)
+    return _gemini_client
+
+
+def warmup_gemini_client() -> None:
+    """Eagerly initialize the Gemini client at startup if an API key is set."""
+    if settings.gemini_api_key:
+        _get_gemini_client()
 
 
 # Maps the model name the frontend sends -> which provider handles it.
 # Extend this as you wire up more providers.
 MODEL_PROVIDER_MAP = {
-    "gpt-4o-mini": "openai",
-    "gpt-4o": "openai",
-    "gpt-4-turbo": "openai",
+    "gemini-helium": "gemini",
+    "gemini-4-neon": "gemini",
+    "gemini-4-carbon": "gemini",
+    "gemini-3.5-flash-lite": "gemini",
     # "claude-sonnet-4-6": "anthropic",   # TODO: implement _stream_anthropic
-    # "gemini-1.5-pro": "gemini",         # TODO: implement _stream_gemini
     # "llama3": "ollama",                 # TODO: implement _stream_ollama (local, no API key needed)
 }
+
+# Use minimal thinking on fast chat models to minimize time-to-first-token.
+FAST_THINKING_MODELS = {"gemini-helium", "gemini-3.5-flash-lite"}
 
 
 # How many most-recent messages to send as context. Sending the entire
@@ -54,7 +64,7 @@ MAX_HISTORY_MESSAGES = 20
 
 
 async def stream_chat_completion(
-    messages: list[dict], model: str = "gpt-4o-mini"
+    messages: list[dict], model: str = "gemini-helium"
 ) -> AsyncGenerator[str, None]:
     """
     messages: list of {"role": "user"|"assistant"|"system", "content": str}
@@ -65,32 +75,56 @@ async def stream_chat_completion(
 
     provider = MODEL_PROVIDER_MAP.get(model)
 
-    if provider == "openai":
-        async for chunk in _stream_openai(messages, model):
+    if provider == "gemini":
+        async for chunk in _stream_gemini(messages, model):
             yield chunk
     else:
         # Graceful fallback so the UI has something to show even before
         # you've added a real API key / provider — never silently hangs.
         yield (
             f"[No live provider configured for model '{model}'. "
-            "Add OPENAI_API_KEY to backend/.env, or implement this model's "
+            "Add GEMINI_API_KEY to backend/.env, or implement this model's "
             "provider in app/services/ai_service.py.]"
         )
 
 
-async def _stream_openai(messages: list[dict], model: str) -> AsyncGenerator[str, None]:
-    client = _get_openai_client()
-    stream = await client.chat.completions.create(
-        model=model,
-        messages=messages,
-        stream=True,
-        temperature=0.7,
-        max_tokens=1024,  # keeps replies from running long and feeling slow; raise if you need longer answers
-    )
+async def _stream_gemini(messages: list[dict], model: str) -> AsyncGenerator[str, None]:
+    client = _get_gemini_client()
+
+    system_parts: list[str] = []
+    steps: list[dict] = []
+    for msg in messages:
+        role = msg.get("role")
+        content = msg.get("content", "")
+        if role == "system":
+            if content:
+                system_parts.append(content)
+        elif role == "assistant":
+            steps.append({
+                "type": "model_output",
+                "content": [{"type": "text", "text": content}],
+            })
+        else:
+            steps.append({
+                "type": "user_input",
+                "content": [{"type": "text", "text": content}],
+            })
+
+    kwargs: dict = {
+        "model": model,
+        "input": steps,
+        "stream": True,
+    }
+    if model in FAST_THINKING_MODELS:
+        kwargs["generation_config"] = {"thinking_level": "minimal"}
+    if system_parts:
+        kwargs["system_instruction"] = "\n\n".join(system_parts)
+
+    stream = await client.aio.interactions.create(**kwargs)
     async for event in stream:
-        delta = event.choices[0].delta.content if event.choices else None
-        if delta:
-            yield delta
+        if event.event_type == "step.delta" and getattr(event.delta, "type", None) == "text":
+            if event.delta.text:
+                yield event.delta.text
 
 
 # ---------------------------------------------------------------------------

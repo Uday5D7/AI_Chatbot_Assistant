@@ -3,7 +3,7 @@
  * Markdown (with GFM + fenced code blocks syntax-highlighted via
  * react-syntax-highlighter). Includes a "copy" button per message.
  */
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
@@ -11,7 +11,7 @@ import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import { FiCopy, FiCheck, FiUser, FiCpu } from 'react-icons/fi'
 import { motion } from 'framer-motion'
 
-export default function MessageBubble({ role, content, isStreaming }) {
+function MessageBubble({ role, content, isStreaming }) {
   const [copied, setCopied] = useState(false)
   const isUser = role === 'user'
 
@@ -85,3 +85,5 @@ export default function MessageBubble({ role, content, isStreaming }) {
     </motion.div>
   )
 }
+
+export default memo(MessageBubble)

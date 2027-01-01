@@ -24,10 +24,10 @@ anything. See "What's included" and "Extending this" below.
 
 ## What's stubbed (clear extension points, not implemented)
 
-- Additional AI providers (Claude, Gemini, Ollama, HuggingFace) — see
+- Additional AI providers (Claude, Ollama, HuggingFace) — see
   `backend/app/services/ai_service.py`, which already routes by model name;
-  add a `_stream_anthropic`, `_stream_gemini`, etc. function following the
-  same pattern as `_stream_openai`.
+  add a `_stream_anthropic`, `_stream_ollama`, etc. function following the
+  same pattern as `_stream_gemini`.
 - Google/GitHub OAuth login (JWT auth is real; social login needs OAuth app
   registration with each provider, which requires your own client IDs/secrets)
 - File upload & document Q&A (PDF/DOCX/CSV/image analysis)
@@ -84,7 +84,7 @@ source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 pip install "bcrypt==4.0.1"
 cp .env.example .env
-# Edit .env — set SECRET_KEY, MONGO_URI, and OPENAI_API_KEY (at minimum)
+# Edit .env — set SECRET_KEY, MONGO_URI, and GEMINI_API_KEY (at minimum)
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -107,7 +107,7 @@ Visit `http://localhost:5173`. Vite proxies `/api` calls to `http://localhost:80
 
 ```bash
 cp backend/.env.example backend/.env
-# Edit backend/.env with real values (SECRET_KEY, OPENAI_API_KEY, etc.)
+# Edit backend/.env with real values (SECRET_KEY, GEMINI_API_KEY, etc.)
 docker compose up --build
 ```
 
@@ -123,7 +123,7 @@ docker compose up --build
 |---|---|---|
 | `SECRET_KEY` | Yes | Long random string, used to sign JWTs |
 | `MONGO_URI` | Yes | e.g. `mongodb://localhost:27017` or Atlas connection string |
-| `OPENAI_API_KEY` | For AI replies | Without it, the app runs but responses will say no provider is configured |
+| `GEMINI_API_KEY` | For AI replies | Without it, the app runs but responses will say no provider is configured |
 | `FRONTEND_ORIGIN` | Yes | For CORS, e.g. `http://localhost:5173` |
 | `RATE_LIMIT_PER_MINUTE` | No | Defaults to 30 requests/min per IP |
 

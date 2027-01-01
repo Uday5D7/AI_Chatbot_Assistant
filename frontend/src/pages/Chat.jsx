@@ -61,7 +61,11 @@ export default function Chat() {
 
   async function handleTogglePin(chatId) {
     const res = await api.patch(`/chats/${chatId}/pin`)
-    setChats((prev) => prev.map((c) => (c.id === chatId ? res.data : c)))
+    setChats((prev) =>
+      prev
+        .map((c) => (c.id === chatId ? res.data : c))
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || new Date(b.updated_at) - new Date(a.updated_at))
+    )
   }
 
   return (

@@ -13,6 +13,7 @@ from slowapi.errors import RateLimitExceeded
 from app.config import get_settings
 from app.database import ensure_indexes, close_db_connection
 from app.routers import auth, chat
+from app.services.ai_service import warmup_gemini_client
 
 settings = get_settings()
 
@@ -22,6 +23,7 @@ limiter = Limiter(key_func=get_remote_address, default_limits=[f"{settings.rate_
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await ensure_indexes()
+    warmup_gemini_client()
     yield
     await close_db_connection()
 

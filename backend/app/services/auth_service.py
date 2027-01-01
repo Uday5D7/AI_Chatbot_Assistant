@@ -27,7 +27,8 @@ def _doc_to_user(doc: dict) -> UserInDB:
 
 async def create_user(payload: UserCreate) -> UserInDB:
     db = get_db()
-    existing = await db.users.find_one({"email": payload.email})
+    email = payload.email.strip().lower()
+    existing = await db.users.find_one({"email": email})
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -35,8 +36,8 @@ async def create_user(payload: UserCreate) -> UserInDB:
         )
 
     doc = {
-        "name": payload.name,
-        "email": payload.email,
+        "name": payload.name.strip(),
+        "email": email,
         "hashed_password": hash_password(payload.password),
         "theme": "dark",
         "favorite_language": None,
@@ -49,7 +50,7 @@ async def create_user(payload: UserCreate) -> UserInDB:
 
 async def authenticate_user(email: str, password: str) -> UserInDB:
     db = get_db()
-    doc = await db.users.find_one({"email": email})
+    doc = await db.users.find_one({"email": email.strip().lower()})
     if not doc or not verify_password(password, doc["hashed_password"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

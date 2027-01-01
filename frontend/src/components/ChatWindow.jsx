@@ -11,16 +11,18 @@ export default function ChatWindow({ chatId, initialMessages }) {
   const [messages, setMessages] = useState(initialMessages || [])
   const [draft, setDraft] = useState('')
   const [streaming, setStreaming] = useState(false)
-  const [model, setModel] = useState('gpt-4o-mini')
+  const [model, setModel] = useState('gemini-helium')
   const bottomRef = useRef(null)
+  const pendingTextRef = useRef('')
+  const rafRef = useRef(null)
 
   useEffect(() => {
     setMessages(initialMessages || [])
   }, [chatId, initialMessages])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    bottomRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth' })
+  }, [messages, streaming])
 
   async function handleSend() {
     if (!draft.trim() || streaming) return
@@ -46,9 +48,35 @@ export default function ChatWindow({ chatId, initialMessages }) {
         body: JSON.stringify({ content: userText, model }),
       })
 
+      if (!res.ok) {
+        let detail = `Request failed (${res.status})`
+        try {
+          const errJson = await res.json()
+          if (errJson?.detail) detail = errJson.detail
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(detail)
+      }
+
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
+
+      const flushPending = () => {
+        rafRef.current = null
+        const chunkToAppend = pendingTextRef.current
+        if (!chunkToAppend) return
+        pendingTextRef.current = ''
+        setMessages((prev) => {
+          const copy = [...prev]
+          const last = copy[copy.length - 1]
+          if (last?.role === 'assistant') {
+            copy[copy.length - 1] = { ...last, content: last.content + chunkToAppend }
+          }
+          return copy
+        })
+      }
 
       while (true) {
         const { value, done } = await reader.read()
@@ -60,24 +88,33 @@ export default function ChatWindow({ chatId, initialMessages }) {
 
         for (const part of parts) {
           if (part.startsWith('event: done')) continue
-          const text = part.replace(/^data: ?/, '')
+          const raw = part.replace(/^data: ?/, '')
+          if (!raw || raw === '[DONE]') continue
+          let text = raw
+          try {
+            const parsed = JSON.parse(raw)
+            if (typeof parsed?.text === 'string') text = parsed.text
+          } catch {
+            // fallback for plain-text SSE payloads
+          }
           if (!text) continue
-          setMessages((prev) => {
-            const copy = [...prev]
-            const last = copy[copy.length - 1]
-            if (last?.role === 'assistant') {
-              copy[copy.length - 1] = { ...last, content: last.content + text }
-            }
-            return copy
-          })
+          pendingTextRef.current += text
+          if (rafRef.current === null) {
+            rafRef.current = requestAnimationFrame(flushPending)
+          }
         }
       }
+
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current)
+      }
+      flushPending()
     } catch (err) {
       setMessages((prev) => {
         const copy = [...prev]
         copy[copy.length - 1] = {
           ...copy[copy.length - 1],
-          content: 'Something went wrong reaching the server.',
+          content: err?.message || 'Something went wrong reaching the server.',
         }
         return copy
       })

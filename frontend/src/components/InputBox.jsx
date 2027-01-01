@@ -5,7 +5,7 @@
 import { useRef } from 'react'
 import { FiSend } from 'react-icons/fi'
 
-const MODELS = ['gpt-4o-mini', 'gpt-4o', 'gpt-4-turbo']
+const MODELS = ['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.5-flash-lite']
 
 export default function InputBox({ value, onChange, onSend, disabled, model, setModel }) {
   const textareaRef = useRef(null)

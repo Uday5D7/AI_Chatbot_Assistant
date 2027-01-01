@@ -16,7 +16,7 @@ class ChatOut(BaseModel):
     id: str
     title: str
     pinned: bool = False
-    model: str = "gpt-4o-mini"
+    model: str = "gemini-helium"
     created_at: datetime
     updated_at: datetime
 

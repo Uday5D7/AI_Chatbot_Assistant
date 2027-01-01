@@ -10,6 +10,7 @@ to keep latency from growing as a chat gets long), so context carries
 across turns without the client needing to resend it.
 """
 import asyncio
+import json
 from datetime import datetime, timezone
 
 from bson import ObjectId
@@ -19,9 +20,21 @@ from fastapi.responses import StreamingResponse
 from app.database import get_db
 from app.models.chat import ChatCreate, ChatRename, ChatOut, MessageCreate, MessageOut
 from app.routers.deps import get_current_user
-from app.services.ai_service import stream_chat_completion
+from app.services.ai_service import (
+    MAX_HISTORY_MESSAGES,
+    MODEL_PROVIDER_MAP,
+    stream_chat_completion,
+)
+
+DEFAULT_MODEL = "gemini-helium"
 
 router = APIRouter(prefix="/api/chats", tags=["chats"])
+
+
+def _resolve_model(model_name: str | None) -> str:
+    if model_name and model_name in MODEL_PROVIDER_MAP:
+        return model_name
+    return DEFAULT_MODEL
 
 
 def _chat_doc_to_out(doc: dict) -> ChatOut:
@@ -29,7 +42,7 @@ def _chat_doc_to_out(doc: dict) -> ChatOut:
         id=str(doc["_id"]),
         title=doc["title"],
         pinned=doc.get("pinned", False),
-        model=doc.get("model", "gpt-4o-mini"),
+        model=_resolve_model(doc.get("model")),
         created_at=doc["created_at"],
         updated_at=doc["updated_at"],
     )
@@ -72,7 +85,7 @@ async def create_chat(payload: ChatCreate, current_user=Depends(get_current_user
         "user_id": ObjectId(current_user.id),
         "title": payload.title,
         "pinned": False,
-        "model": "gpt-4o-mini",
+        "model": "gemini-helium",
         "created_at": now,
         "updated_at": now,
     }
@@ -137,33 +150,41 @@ async def send_message(chat_id: str, payload: MessageCreate, current_user=Depend
         "created_at": now,
     }
 
-    # Fetch prior history and insert the new message concurrently instead of
-    # sequentially — the query doesn't need to see the new row (we append it
-    # locally below), so there's no reason to wait for the insert to finish
-    # before starting the read. Saves one DB round-trip off time-to-first-token.
-    history_cursor = db.messages.find({"chat_id": chat_doc["_id"]}).sort("created_at", 1)
-    prior_history, _ = await asyncio.gather(
-        history_cursor.to_list(length=None),
+    # Fetch only the most recent bounded history (descending + reverse) with
+    # minimal field projection, concurrently with inserting the user message.
+    history_limit = max(MAX_HISTORY_MESSAGES - 1, 0)
+    history_cursor = (
+        db.messages.find(
+            {"chat_id": chat_doc["_id"]},
+            {"_id": 0, "role": 1, "content": 1},
+        )
+        .sort("created_at", -1)
+        .limit(history_limit)
+    )
+    prior_history_desc, _ = await asyncio.gather(
+        history_cursor.to_list(length=history_limit),
         db.messages.insert_one(user_msg),
     )
-    history = [{"role": m["role"], "content": m["content"]} for m in prior_history]
+    history = [{"role": m["role"], "content": m["content"]} for m in reversed(prior_history_desc)]
     history.append({"role": "user", "content": payload.content})
 
-    model = payload.model or chat_doc.get("model", "gpt-4o-mini")
+    model = _resolve_model(payload.model or chat_doc.get("model"))
 
     async def event_stream():
         full_reply = ""
         try:
             async for chunk in stream_chat_completion(history, model=model):
                 full_reply += chunk
-                # SSE format: "data: <text>\n\n"
-                yield f"data: {chunk}\n\n"
+                # JSON-encode chunks so newlines inside markdown/code blocks
+                # never split SSE frames.
+                yield f"data: {json.dumps({'text': chunk})}\n\n"
         except Exception as exc:
             # Without this, a failure mid-stream (bad/missing API key, no
             # billing, provider outage, etc.) left the UI hanging on the
             # typing indicator forever with no feedback. Now the error
             # reaches the chat as text instead.
-            yield f"data: \n\n**Error contacting AI provider:** {exc}\n\n"
+            err_text = f"\n\n**Error contacting AI provider:** {exc}"
+            yield f"data: {json.dumps({'text': err_text})}\n\n"
         finally:
             # These writes don't affect what the user sees (the reply is
             # already fully streamed by this point), so they run as a

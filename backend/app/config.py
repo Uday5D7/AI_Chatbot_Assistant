@@ -21,9 +21,8 @@ class Settings(BaseSettings):
 
     frontend_origin: str = "http://localhost:5173"
 
-    openai_api_key: str = ""
-    anthropic_api_key: str = ""
     gemini_api_key: str = ""
+    anthropic_api_key: str = ""
 
     rate_limit_per_minute: int = 30
 
