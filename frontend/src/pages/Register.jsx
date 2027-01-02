@@ -20,7 +20,9 @@ export default function Register() {
       await register(name, email, password)
       navigate('/')
     } catch (err) {
-      setError(err.response?.data?.detail || 'Registration failed.')
+      const detail = err.response?.data?.detail
+      const msg = Array.isArray(detail) ? detail[0]?.msg : detail
+      setError(typeof msg === 'string' ? msg : 'Registration failed.')
     } finally {
       setLoading(false)
     }

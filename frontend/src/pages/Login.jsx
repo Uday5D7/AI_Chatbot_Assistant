@@ -19,7 +19,9 @@ export default function Login() {
       await login(email, password)
       navigate('/')
     } catch (err) {
-      setError(err.response?.data?.detail || 'Login failed.')
+      const detail = err.response?.data?.detail
+      const msg = Array.isArray(detail) ? detail[0]?.msg : detail
+      setError(typeof msg === 'string' ? msg : 'Login failed.')
     } finally {
       setLoading(false)
     }
