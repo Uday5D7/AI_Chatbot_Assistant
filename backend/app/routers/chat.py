@@ -139,32 +139,42 @@ async def send_message(chat_id: str, payload: MessageCreate, current_user=Depend
     as Server-Sent Events. The full reply is saved to Mongo once
     generation completes.
     """
-    chat_doc = await _get_owned_chat(chat_id, current_user.id)
+    if not ObjectId.is_valid(chat_id):
+        raise HTTPException(status_code=404, detail="Chat not found.")
     db = get_db()
+    chat_oid = ObjectId(chat_id)
     now = datetime.now(timezone.utc)
 
-    user_msg = {
-        "chat_id": chat_doc["_id"],
-        "role": "user",
-        "content": payload.content,
-        "created_at": now,
-    }
-
-    # Fetch only the most recent bounded history (descending + reverse) with
-    # minimal field projection, concurrently with inserting the user message.
+    # Fetch chat ownership/model and bounded recent history in a single DB round-trip.
     history_limit = max(MAX_HISTORY_MESSAGES - 1, 0)
     history_cursor = (
         db.messages.find(
-            {"chat_id": chat_doc["_id"]},
+            {"chat_id": chat_oid},
             {"_id": 0, "role": 1, "content": 1},
         )
         .sort("created_at", -1)
         .limit(history_limit)
     )
-    prior_history_desc, _ = await asyncio.gather(
+    chat_doc, prior_history_desc = await asyncio.gather(
+        db.chats.find_one(
+            {"_id": chat_oid, "user_id": ObjectId(current_user.id)},
+            {"_id": 1, "model": 1},
+        ),
         history_cursor.to_list(length=history_limit),
-        db.messages.insert_one(user_msg),
     )
+    if not chat_doc:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+
+    user_msg = {
+        "chat_id": chat_oid,
+        "role": "user",
+        "content": payload.content,
+        "created_at": now,
+    }
+    # Persist user message concurrently with starting the Gemini stream so
+    # the DB write does not add to time-to-first-token.
+    user_msg_task = asyncio.create_task(db.messages.insert_one(user_msg))
+
     history = [{"role": m["role"], "content": m["content"]} for m in reversed(prior_history_desc)]
     history.append({"role": "user", "content": payload.content})
 
@@ -186,11 +196,10 @@ async def send_message(chat_id: str, payload: MessageCreate, current_user=Depend
             err_text = f"\n\n**Error contacting AI provider:** {exc}"
             yield f"data: {json.dumps({'text': err_text})}\n\n"
         finally:
-            # These writes don't affect what the user sees (the reply is
-            # already fully streamed by this point), so they run as a
-            # background task rather than delaying the "done" event.
-            asyncio.create_task(_finalize_message(db, chat_doc["_id"], full_reply))
             yield "event: done\ndata: [DONE]\n\n"
+            # Await persistence after [DONE] is yielded so the client finishes
+            # immediately while serverless runtimes still complete the writes.
+            await _finalize_message(db, chat_oid, user_msg_task, full_reply)
 
     return StreamingResponse(
         event_stream(),
@@ -206,9 +215,9 @@ async def send_message(chat_id: str, payload: MessageCreate, current_user=Depend
     )
 
 
-async def _finalize_message(db, chat_id, full_reply: str):
-    """Persist the assistant's reply and bump the chat's updated_at, off the
-    request/response critical path."""
+async def _finalize_message(db, chat_id, user_msg_task: asyncio.Task, full_reply: str):
+    """Ensure user message is saved, then persist the assistant reply and bump updated_at."""
+    await user_msg_task
     if full_reply:
         await db.messages.insert_one(
             {
