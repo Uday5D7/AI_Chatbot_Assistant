@@ -3,6 +3,7 @@ MongoDB connection management using Motor (async driver).
 A single AsyncIOMotorClient is created at app startup and reused
 for the lifetime of the process (connection pooling handled by the driver).
 """
+import certifi
 from motor.motor_asyncio import AsyncIOMotorClient
 from app.config import get_settings
 
@@ -14,7 +15,10 @@ client: AsyncIOMotorClient | None = None
 def get_client() -> AsyncIOMotorClient:
     global client
     if client is None:
-        client = AsyncIOMotorClient(settings.mongo_uri, serverSelectionTimeoutMS=5000)
+        kwargs = {"serverSelectionTimeoutMS": 5000}
+        if settings.mongo_uri.startswith("mongodb+srv://") or "tls=true" in settings.mongo_uri.lower():
+            kwargs["tlsCAFile"] = certifi.where()
+        client = AsyncIOMotorClient(settings.mongo_uri, **kwargs)
     return client
 
 
