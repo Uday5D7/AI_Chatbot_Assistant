@@ -173,7 +173,7 @@ async def send_message(chat_id: str, payload: MessageCreate, current_user=Depend
     }
     # Persist user message concurrently with starting the Gemini stream so
     # the DB write does not add to time-to-first-token.
-    user_msg_task = asyncio.create_task(db.messages.insert_one(user_msg))
+    user_msg_future = asyncio.ensure_future(db.messages.insert_one(user_msg))
 
     history = [{"role": m["role"], "content": m["content"]} for m in reversed(prior_history_desc)]
     history.append({"role": "user", "content": payload.content})
@@ -199,7 +199,7 @@ async def send_message(chat_id: str, payload: MessageCreate, current_user=Depend
             yield "event: done\ndata: [DONE]\n\n"
             # Await persistence after [DONE] is yielded so the client finishes
             # immediately while serverless runtimes still complete the writes.
-            await _finalize_message(db, chat_oid, user_msg_task, full_reply)
+            await _finalize_message(db, chat_oid, user_msg_future, full_reply)
 
     return StreamingResponse(
         event_stream(),
@@ -215,9 +215,9 @@ async def send_message(chat_id: str, payload: MessageCreate, current_user=Depend
     )
 
 
-async def _finalize_message(db, chat_id, user_msg_task: asyncio.Task, full_reply: str):
+async def _finalize_message(db, chat_id, user_msg_future: asyncio.Future, full_reply: str):
     """Ensure user message is saved, then persist the assistant reply and bump updated_at."""
-    await user_msg_task
+    await user_msg_future
     if full_reply:
         await db.messages.insert_one(
             {
